@@ -313,11 +313,13 @@ services:
             "big-pickle": {},
             "deepseek-v4.1-flash-free": {"toggle": true, "effort": ["low", "high", "max"]},
             "flint-40b-free": {"effort": ["low", "medium", "high", "xhigh", "max"]},
-            "glm-5.3-flash-free": {"effort": ["low", "high", "max"]},
+            "hy4-flash-free": {"toggle": true, "effort": ["high"]},
+            "iceman-free": {},
             "mimo-v2.6-flash-free": {},
             "nemotron-3.5-lightning-free": {},
             "nemotron-3.5-super-vl-free": {"effort": ["none", "minimal", "low", "medium", "high", "xhigh"]},
-            "pulse-alpha-free": {"effort": ["low", "high", "max"]}
+            "seaglass-alpha-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]},
+            "tidepool-alpha-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]}
           }' '{
             "$$schema": "https://opencode.ai/config.json",
             providers: {
@@ -350,11 +352,13 @@ services:
             "big-pickle": {},
             "deepseek-v4.1-flash-free": {"toggle": true, "effort": ["low", "high", "max"]},
             "flint-40b-free": {"effort": ["low", "medium", "high", "xhigh", "max"]},
-            "glm-5.3-flash-free": {"effort": ["low", "high", "max"]},
+            "hy4-flash-free": {"toggle": true, "effort": ["high"]},
+            "iceman-free": {},
             "mimo-v2.6-flash-free": {},
             "nemotron-3.5-lightning-free": {},
             "nemotron-3.5-super-vl-free": {"effort": ["none", "minimal", "low", "medium", "high", "xhigh"]},
-            "pulse-alpha-free": {"effort": ["low", "high", "max"]}
+            "seaglass-alpha-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]},
+            "tidepool-alpha-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]}
           }' '{
             "$$schema": "https://opencode.ai/config.json",
             providers: {
