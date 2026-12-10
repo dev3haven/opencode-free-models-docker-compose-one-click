@@ -124,7 +124,7 @@ services:
         chmod 644 /out/opencode2api-proxy-firefox-us.key
 
   opencode2api-proxy-firefox-us:
-    image: ghcr.io/jasonxu114514/opencode2api:v1.4.6
+    image: ghcr.io/jasonxu114514/opencode2api:v1.5.2
     read_only: true
     security_opt:
       - no-new-privileges:true
