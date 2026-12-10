@@ -309,17 +309,17 @@ services:
         mkdir -p /seed/cloudflare-proxy /seed/no-cloudflare-proxy
         rm -f /seed/opencode.jsonc
         jq --argjson model_efforts '{
-            "beam-free": {"effort": ["low", "medium", "high", "xhigh", "max"]},
             "big-pickle": {},
             "deepseek-v4.1-flash-free": {"toggle": true, "effort": ["low", "high", "max"]},
-            "flint-40b-free": {"effort": ["low", "medium", "high", "xhigh", "max"]},
+            "flint-v1.1-free": {},
             "hy4-flash-free": {"toggle": true, "effort": ["high"]},
             "iceman-free": {},
             "mimo-v2.6-flash-free": {},
+            "muse-ember-1.1-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]},
             "nemotron-3.5-lightning-free": {},
             "nemotron-3.5-super-vl-free": {"effort": ["none", "minimal", "low", "medium", "high", "xhigh"]},
             "seaglass-alpha-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]},
-            "tidepool-alpha-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]}
+            "subq-savant-1.4-free": {"effort": ["low", "high", "max"]}
           }' '{
             "$$schema": "https://opencode.ai/config.json",
             providers: {
@@ -348,17 +348,17 @@ services:
             }
           }' /tmp/models.json > /tmp/cloudflare-proxy.jsonc
         jq --argjson model_efforts '{
-            "beam-free": {"effort": ["low", "medium", "high", "xhigh", "max"]},
             "big-pickle": {},
             "deepseek-v4.1-flash-free": {"toggle": true, "effort": ["low", "high", "max"]},
-            "flint-40b-free": {"effort": ["low", "medium", "high", "xhigh", "max"]},
+            "flint-v1.1-free": {},
             "hy4-flash-free": {"toggle": true, "effort": ["high"]},
             "iceman-free": {},
             "mimo-v2.6-flash-free": {},
+            "muse-ember-1.1-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]},
             "nemotron-3.5-lightning-free": {},
             "nemotron-3.5-super-vl-free": {"effort": ["none", "minimal", "low", "medium", "high", "xhigh"]},
             "seaglass-alpha-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]},
-            "tidepool-alpha-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]}
+            "subq-savant-1.4-free": {"effort": ["low", "high", "max"]}
           }' '{
             "$$schema": "https://opencode.ai/config.json",
             providers: {
@@ -396,7 +396,7 @@ services:
         echo "models: wrote data/no-cloudflare-proxy/opencode.jsonc ($$(wc -c < /seed/no-cloudflare-proxy/opencode.jsonc) bytes)"
 
   opencode2api-reset:
-    image: docker:29.9.2-cli-alpine3.24
+    image: docker:29.10.1-cli-alpine3.24
     restart: "no"
     profiles:
       - reset
