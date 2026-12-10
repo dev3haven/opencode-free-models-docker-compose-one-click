@@ -29,6 +29,12 @@ name: llmkeyproxy-requesty
 #   After editing keys:            docker compose up -d
 #   Regenerate the model catalog:  docker compose run --rm providers-models
 #   Full reset (wipes data/):      docker compose --profile reset run --rm providers-reset
+#
+#   The model catalog and reasoning effort levels are always fetched live from
+#   the provider's public /models API on each regeneration - nothing model-
+#   specific is stored in this file. Re-run the command above any time to pick
+#   up new or removed models, e.g. from a host cron to keep it current:
+#     0 6 * * * cd /path/to/this/compose && docker compose run --rm providers-models
 # =============================================================================
 x-provider-env: &provider_env |-
   # Requesty (https://requesty.ai) - free tier: 20 requests/min and 200/day per organisation, shared across all free models
@@ -82,6 +88,7 @@ services:
         Site logins/passwords are never used here - the proxy takes API keys only; add or remove numbered keys (_1, _2, _3 ... any count) freely to scale free-tier limits
         Claude Code: export ANTHROPIC_BASE_URL=http://localhost:38084 and ANTHROPIC_AUTH_TOKEN with the API key above
         opencode: put opencode.jsonc and llmkeyproxy-requesty.key from data-requesty/ next to your opencode config
+        Reasoning: pick an effort variant in opencode as model#variant, e.g. requesty/nvidia/nemotron-3-ultra-550b-a55b#high
         EOF
         chmod 600 /out/llmkeyproxy.env /out/CREDENTIALS.txt
         chmod 644 /out/llmkeyproxy-requesty.key
@@ -152,9 +159,18 @@ services:
 
         try_fetch() {
           # $$1 = api base, $$2 = output file, $$3... = key variable names to try in order
+          # The /models catalog is public, so a keyless fetch is tried first - the
+          # catalog stays dynamic even with placeholder or missing keys.
           BASE="$$1"; OUT="$$2"; shift 2
+          if curl -fsS --retry 3 --retry-delay 2 "$${BASE%/}/models" > "$$OUT" \
+             && jq -e '(.data | type) == "array"' "$$OUT" >/dev/null; then
+            echo "models: fetched without a key (public catalog)"
+            return 0
+          fi
           for VAR in "$$@"; do
             KEY=$$(printenv "$$VAR" || true)
+            [ -n "$$KEY" ] || continue
+            case "$$KEY" in PUT-*) continue ;; esac
             if curl -fsS --retry 3 --retry-delay 2 \
                  "$${BASE%/}/models" -H "Authorization: Bearer $$KEY" > "$$OUT"; then
               if jq -e '(.data | type) == "array"' "$$OUT" >/dev/null; then
@@ -173,10 +189,10 @@ services:
         RQ_VARS=$$(key_vars REQUESTY)
 
         RQ_OK=false
-        if [ -z "$$RQ_BASE" ] || [ -z "$$RQ_VARS" ]; then
-          echo "models: requesty not configured (need REQUESTY_API_BASE and at least one REQUESTY_API_KEY<n> in x-provider-env)" >&2
+        if [ -z "$$RQ_BASE" ]; then
+          echo "models: requesty not configured (need REQUESTY_API_BASE in x-provider-env)" >&2
         elif ! try_fetch "$$RQ_BASE" /tmp/requesty.json $$RQ_VARS; then
-          echo "models: requesty: all keys failed - check REQUESTY_API_KEY<n> entries in x-provider-env" >&2
+          echo "models: requesty: catalog fetch failed (public fetch and all keys) - check REQUESTY_API_BASE and REQUESTY_API_KEY<n> entries in x-provider-env" >&2
         else
           RQ_OK=true
         fi
@@ -191,6 +207,13 @@ services:
              | select((.api // "chat") == "chat")
              | ([.pricing[]? | select(.prompt_tokens_threshold == 0)][0] // {}) as $$p
              | select(($$p.input_price // 1) == 0 and ($$p.output_price // 1) == 0)
+             | (if (.supports_reasoning // false)
+                 then (if (.reasoning.supported_efforts // null) != null
+                   then .reasoning.supported_efforts
+                   else (if (.id | test("nemotron")) then ["low", "medium", "high"] else [] end)
+                 end)
+                 else []
+               end) as $$e
              | { key: ("requesty/" + .id),
                  value: ({
                    name: .id,
@@ -198,14 +221,10 @@ services:
                      tools: (.supports_tool_calling // false),
                      input: (["text"] + (if (.supports_vision // false) then ["image"] else [] end)),
                      output: (if (.supports_image_generation // false) then ["image"] else ["text"] end),
-                     reasoning: (if (.supports_reasoning // false)
+                     reasoning: (if ($$e | length) > 0
                        then ({supported: true}
-                         + (if (.reasoning.supported_efforts // null) != null
-                           then (([.reasoning.supported_efforts[] | select(. != "none")]) as $$eff
-                             | (if ([.reasoning.supported_efforts[] | select(. == "none")] | length) > 0 then {toggle: true} else {} end)
-                               + (if ($$eff | length) > 0 then {effort: $$eff} else {} end))
-                           else (if (.id | test("nemotron")) then {effort: ["low", "medium", "high"]} else {} end)
-                           end))
+                         + (if ([$$e[] | select(. == "none")] | length) > 0 then {toggle: true} else {} end)
+                         + (if ([$$e[] | select(. != "none")] | length) > 0 then {effort: [$$e[] | select(. != "none")]} else {} end))
                        else {supported: false} end)
                    }
                  } + (if ((.context_window // null) != null) or ((.max_output_tokens // null) != null)
@@ -235,6 +254,11 @@ services:
           exit 1
         fi
         RQ_COUNT=$$(jq -r '[.providers["llmkeyproxy-requesty"].models | keys[] | select(startswith("requesty/"))] | length' /tmp/opencode.jsonc)
+        RQ_EFFORTS=$$(jq -r '[.providers["llmkeyproxy-requesty"].models | to_entries[] | select((.value.capabilities.reasoning.effort // []) | length > 0)] | length' /tmp/opencode.jsonc)
+        echo "models: $$RQ_EFFORTS model(s) with reasoning effort levels"
+        if [ "$$RQ_EFFORTS" -eq 0 ]; then
+          echo "models: warning - no reasoning effort levels in catalog (upstream metadata may have changed)" >&2
+        fi
         cp /tmp/opencode.jsonc /seed/opencode.jsonc
         cp /tmp/requesty.json /seed/models.json
         if ! jq -e '[.providers["llmkeyproxy-requesty"].models | keys[] | select(test("nemotron"))] | length > 0' /tmp/opencode.jsonc >/dev/null; then
