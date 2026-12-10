@@ -123,7 +123,7 @@ services:
         chmod 644 /out/opencode2api-cloudflare-proxy.key
 
   opencode2api-cloudflare-proxy:
-    image: ghcr.io/jasonxu114514/opencode2api:v1.5.1
+    image: ghcr.io/jasonxu114514/opencode2api:v1.5.2
     restart: unless-stopped
     read_only: true
     security_opt:
@@ -263,7 +263,7 @@ services:
         chmod 644 /out/opencode2api-no-cloudflare-proxy.key
 
   opencode2api-no-cloudflare-proxy:
-    image: ghcr.io/jasonxu114514/opencode2api:v1.5.1
+    image: ghcr.io/jasonxu114514/opencode2api:v1.5.2
     restart: unless-stopped
     read_only: true
     security_opt:
