@@ -31,10 +31,18 @@ name: llmkeyproxy-naga
 #   Regenerate the model catalog:  docker compose run --rm providers-models
 #   Full reset (wipes data/):      docker compose --profile reset run --rm providers-reset
 #
-#   The model catalog and reasoning effort levels are always fetched live from
-#   the provider's public /models API on each regeneration - nothing model-
-#   specific is stored in this file. Re-run the command above any time to pick
-#   up new or removed models, e.g. from a host cron to keep it current:
+#   The model catalog is always fetched live from the provider's /models API on
+#   each regeneration - nothing model-specific is stored in this file. Reasoning
+#   effort levels are resolved per model at generation time, in this order:
+#     1. the model's own enum in the NagaAI /models catalog (when NagaAI
+#        publishes one for that model),
+#     2. the per-model effort list from models.dev (https://models.dev), the
+#        open model database OpenCode builds its variants from,
+#     3. only while models.dev is unreachable: the documented NagaAI scale
+#        (none, minimal, low, medium, high, xhigh, max) - NagaAI snaps any
+#        level to the nearest one the model supports.
+#   Re-run the command above any time to pick up new or removed models, e.g.
+#   from a host cron to keep it current:
 #     0 6 * * * cd /path/to/this/compose && docker compose run --rm providers-models
 # =============================================================================
 x-provider-env: &provider_env |-
@@ -90,6 +98,7 @@ services:
         Claude Code: export ANTHROPIC_BASE_URL=http://localhost:38085 and ANTHROPIC_AUTH_TOKEN with the API key above
         opencode: put opencode.jsonc and llmkeyproxy-naga.key from data-naga/ next to your opencode config
         Reasoning: pick an effort variant in opencode as model#variant, e.g. naga/meta/muse-ember-1.1:free#high
+        Effort levels are resolved per model (NagaAI catalog enum, then models.dev); a model with no known levels offers no effort variants
         EOF
         chmod 600 /out/llmkeyproxy.env /out/CREDENTIALS.txt
         chmod 644 /out/llmkeyproxy-naga.key
@@ -160,14 +169,11 @@ services:
 
         try_fetch() {
           # $$1 = api base, $$2 = output file, $$3... = key variable names to try in order
-          # The /models catalog is public, so a keyless fetch is tried first - the
-          # catalog stays dynamic even with placeholder or missing keys.
+          # Keys are tried first: called with a key, /models lists only the models
+          # that key may use, so the catalog matches what this deployment can call.
+          # The keyless fetch stays as the last resort - the catalog is public, so
+          # generation still works with placeholder or missing keys.
           BASE="$$1"; OUT="$$2"; shift 2
-          if curl -fsS --retry 3 --retry-delay 2 "$${BASE%/}/models" > "$$OUT" \
-             && jq -e '(.data | type) == "array"' "$$OUT" >/dev/null; then
-            echo "models: fetched without a key (public catalog)"
-            return 0
-          fi
           for VAR in "$$@"; do
             KEY=$$(printenv "$$VAR" || true)
             [ -n "$$KEY" ] || continue
@@ -178,11 +184,16 @@ services:
                 echo "models: fetched via $$VAR"
                 return 0
               fi
-              echo "models: $$VAR returned an invalid /models payload - trying next key" >&2
+              echo "models: $$VAR returned an invalid /models payload - trying next source" >&2
             else
-              echo "models: $$VAR fetch failed - trying next key" >&2
+              echo "models: $$VAR fetch failed - trying next source" >&2
             fi
           done
+          if curl -fsS --retry 3 --retry-delay 2 "$${BASE%/}/models" > "$$OUT" \
+             && jq -e '(.data | type) == "array"' "$$OUT" >/dev/null; then
+            echo "models: fetched without a key (public catalog)"
+            return 0
+          fi
           return 1
         }
 
@@ -193,7 +204,7 @@ services:
         if [ -z "$$NG_BASE" ]; then
           echo "models: nagaai not configured (need NAGA_API_BASE in x-provider-env)" >&2
         elif ! try_fetch "$$NG_BASE" /tmp/naga.json $$NG_VARS; then
-          echo "models: nagaai: catalog fetch failed (public fetch and all keys) - check NAGA_API_BASE and NAGA_API_KEY<n> entries in x-provider-env" >&2
+          echo "models: nagaai: catalog fetch failed (all keys and keyless) - check NAGA_API_BASE and NAGA_API_KEY<n> entries in x-provider-env" >&2
         else
           NG_OK=true
         fi
@@ -203,8 +214,35 @@ services:
           exit 1
         fi
 
-        jq -n --slurpfile ng /tmp/naga.json '
-          ([ $$ng[0].data[]
+        # Per-model reasoning effort levels. The NagaAI /models catalog lists the
+        # reasoning_effort parameter but almost never its per-model enum, so the
+        # levels are also looked up per model in models.dev (https://models.dev -
+        # the open model database OpenCode builds its variants from). Only while
+        # that source is unreachable do models without a catalog enum fall back
+        # to the documented NagaAI scale (none, minimal, low, medium, high,
+        # xhigh, max), which NagaAI snaps to the nearest level the model supports.
+        MD_OK=false
+        rm -f /tmp/modelsdev.json
+        if curl -fsS --retry 3 --retry-delay 2 --max-time 120 \
+             https://models.dev/api.json -o /tmp/modelsdev.json \
+           && jq -e 'type == "object"' /tmp/modelsdev.json >/dev/null 2>&1; then
+          MD_OK=true
+          echo "models: per-model effort levels source: models.dev api.json"
+        else
+          echo '{}' > /tmp/modelsdev.json
+          echo "models: warning - models.dev unreachable or invalid, effort levels without a catalog enum will use the documented NagaAI scale" >&2
+        fi
+
+        jq -n --slurpfile ng /tmp/naga.json --slurpfile md /tmp/modelsdev.json --arg mdfetch "$$MD_OK" '
+          ([ "none", "minimal", "low", "medium", "high", "xhigh", "max" ]) as $$scale
+          | (if ($$md[0] | type) == "object" then $$md[0] else {} end) as $$mdb
+          | ([ (($$mdb // {}) | to_entries[]),
+               (($$mdb.providers // {}) | to_entries[]) ]
+             | map(select(.key | ascii_downcase | test("naga")))
+             | first // null) as $$mdprov
+          | (($$mdprov.value.models // {})
+             | to_entries | map(.key |= ascii_downcase) | from_entries) as $$mdidx
+          | ([ $$ng[0].data[]
              | . as $$m
              | (([$$m.operations[]? | select(.operation == "chat")] | first) // {}) as $$op
              | ($$op.parameters["reasoning_effort"] // $$op.parameters["reasoning"] // null) as $$r
@@ -213,10 +251,38 @@ services:
                  or (([$$m.pricing[]? | select(.meter == "input_token" or .meter == "output_token" or .meter == "token")] | length) > 0
                      and ([$$m.pricing[]? | select(.meter == "input_token" or .meter == "output_token" or .meter == "token")
                           | select(((.price // "1") | tonumber) != 0)] | length == 0)))
-             | (if ($$r != null and (($$r["x-support"] // "native") != "none"))
-                 then ($$r.enum // ["none", "minimal", "low", "medium", "high", "xhigh", "max"])
-                 else []
-                 end) as $$e
+             | (([ $$m.id, ($$m.id | sub(":free$$"; "")) ] + ($$m.aliases // []))
+                | [ .[] | select(type == "string") | select(length > 0) | ascii_downcase ]
+                | unique
+                | map(. as $$k | $$mdidx[$$k])
+                | map(select(. != null))
+                | first // null) as $$mde
+             | (if $$mde == null then null
+                elif (($$mde.reasoning // null) | type) == "object" then $$mde.reasoning
+                else null end) as $$mdr
+             | (if $$mdr == null then []
+                else ($$mdr.effort // $$mdr.levels // []) as $$lv
+                | (if ($$lv | type) == "array" then [ $$lv[] | select(type == "string") ]
+                   elif ($$lv | type) == "string" then [ $$lv ]
+                   else [] end)
+                end) as $$mdl_raw
+             | ($$mdl_raw | map(. as $$l | select($$scale | index($$l)))) as $$mdl
+             | ($$r != null and (($$r["x-support"] // "native") != "none")) as $$reok
+             | (if ($$reok and (($$r.enum // []) | type) == "array" and (($$r.enum // []) | length) > 0)
+                 then [ $$r.enum[] | select(type == "string") ]
+                 elif ($$reok and $$mdfetch == "true" and ($$mdl | length) > 0)
+                 then $$mdl
+                 else [] end) as $$levels
+             | (if ($$levels | length) > 0
+                 then ({ supported: true }
+                   + (if ([ $$levels[] | select(. == "none") ] | length) > 0 then { toggle: true } else {} end)
+                   + (if ([ $$levels[] | select(. != "none") ] | length) > 0
+                       then { effort: [ $$levels[] | select(. != "none") ] } else {} end))
+                 elif ($$reok and $$mdfetch == "true")
+                 then { supported: true }
+                 elif $$reok
+                 then { supported: true, toggle: true, effort: [ $$scale[] | select(. != "none") ] }
+                 else { supported: false } end) as $$rc
              | { key: ("naga/" + $$m.id),
                  value: ({
                    name: ($$m.display_name // $$m.id),
@@ -224,11 +290,7 @@ services:
                      tools: (($$op.parameters.tools["x-support"] // "none") != "none"),
                      input: ($$m.architecture.input_modalities // ["text"]),
                      output: ($$m.architecture.output_modalities // ["text"]),
-                     reasoning: (if ($$e | length) > 0
-                       then ({supported: true}
-                         + (if ([$$e[] | select(. == "none")] | length) > 0 then {toggle: true} else {} end)
-                         + (if ([$$e[] | select(. != "none")] | length) > 0 then {effort: [$$e[] | select(. != "none")]} else {} end))
-                       else {supported: false} end)
+                     reasoning: $$rc
                    }
                  } + (if (($$op.limits.context_window // null) != null)
                    then {limit: {context: $$op.limits.context_window}} else {} end)) }
@@ -261,6 +323,13 @@ services:
         echo "models: $$NG_EFFORTS model(s) with reasoning effort levels"
         if [ "$$NG_EFFORTS" -eq 0 ]; then
           echo "models: warning - no reasoning effort levels in catalog (upstream metadata may have changed)" >&2
+        fi
+        if [ "$$MD_OK" != "true" ]; then
+          echo "models: warning - generated without models.dev: models without a catalog enum show the documented NagaAI scale" >&2
+        fi
+        NG_NOVAR=$$(jq -r '[.providers["llmkeyproxy-naga"].models | to_entries[] | select(.value.capabilities.reasoning.supported == true and ((.value.capabilities.reasoning.effort // []) | length == 0) and (.value.capabilities.reasoning.toggle != true))] | length' /tmp/opencode.jsonc)
+        if [ "$$NG_NOVAR" -gt 0 ] && [ "$$MD_OK" == "true" ]; then
+          echo "models: $$NG_NOVAR reasoning model(s) with no known effort levels - they get no variants (levels unknown to the NagaAI catalog and models.dev)"
         fi
         cp /tmp/opencode.jsonc /seed/opencode.jsonc
         cp /tmp/naga.json /seed/models.json
