@@ -30,6 +30,12 @@ name: llmkeyproxy-naga
 #   After editing keys:            docker compose up -d
 #   Regenerate the model catalog:  docker compose run --rm providers-models
 #   Full reset (wipes data/):      docker compose --profile reset run --rm providers-reset
+#
+#   The model catalog and reasoning effort levels are always fetched live from
+#   the provider's public /models API on each regeneration - nothing model-
+#   specific is stored in this file. Re-run the command above any time to pick
+#   up new or removed models, e.g. from a host cron to keep it current:
+#     0 6 * * * cd /path/to/this/compose && docker compose run --rm providers-models
 # =============================================================================
 x-provider-env: &provider_env |-
   # NagaAI (https://naga.ac) - free tier: 10 requests/min and 100/day per account, shared across all free models
@@ -83,6 +89,7 @@ services:
         Site logins/passwords are never used here - the proxy takes API keys only; add or remove numbered keys (_1, _2, _3 ... any count) freely to scale free-tier limits
         Claude Code: export ANTHROPIC_BASE_URL=http://localhost:38085 and ANTHROPIC_AUTH_TOKEN with the API key above
         opencode: put opencode.jsonc and llmkeyproxy-naga.key from data-naga/ next to your opencode config
+        Reasoning: pick an effort variant in opencode as model#variant, e.g. naga/meta/muse-ember-1.1:free#high
         EOF
         chmod 600 /out/llmkeyproxy.env /out/CREDENTIALS.txt
         chmod 644 /out/llmkeyproxy-naga.key
@@ -153,9 +160,18 @@ services:
 
         try_fetch() {
           # $$1 = api base, $$2 = output file, $$3... = key variable names to try in order
+          # The /models catalog is public, so a keyless fetch is tried first - the
+          # catalog stays dynamic even with placeholder or missing keys.
           BASE="$$1"; OUT="$$2"; shift 2
+          if curl -fsS --retry 3 --retry-delay 2 "$${BASE%/}/models" > "$$OUT" \
+             && jq -e '(.data | type) == "array"' "$$OUT" >/dev/null; then
+            echo "models: fetched without a key (public catalog)"
+            return 0
+          fi
           for VAR in "$$@"; do
             KEY=$$(printenv "$$VAR" || true)
+            [ -n "$$KEY" ] || continue
+            case "$$KEY" in PUT-*) continue ;; esac
             if curl -fsS --retry 3 --retry-delay 2 \
                  "$${BASE%/}/models" -H "Authorization: Bearer $$KEY" > "$$OUT"; then
               if jq -e '(.data | type) == "array"' "$$OUT" >/dev/null; then
@@ -174,10 +190,10 @@ services:
         NG_VARS=$$(key_vars NAGA)
 
         NG_OK=false
-        if [ -z "$$NG_BASE" ] || [ -z "$$NG_VARS" ]; then
-          echo "models: nagaai not configured (need NAGA_API_BASE and at least one NAGA_API_KEY<n> in x-provider-env)" >&2
+        if [ -z "$$NG_BASE" ]; then
+          echo "models: nagaai not configured (need NAGA_API_BASE in x-provider-env)" >&2
         elif ! try_fetch "$$NG_BASE" /tmp/naga.json $$NG_VARS; then
-          echo "models: nagaai: all keys failed - check NAGA_API_KEY<n> entries in x-provider-env" >&2
+          echo "models: nagaai: catalog fetch failed (public fetch and all keys) - check NAGA_API_BASE and NAGA_API_KEY<n> entries in x-provider-env" >&2
         else
           NG_OK=true
         fi
@@ -197,6 +213,10 @@ services:
                  or (([$$m.pricing[]? | select(.meter == "input_token" or .meter == "output_token" or .meter == "token")] | length) > 0
                      and ([$$m.pricing[]? | select(.meter == "input_token" or .meter == "output_token" or .meter == "token")
                           | select(((.price // "1") | tonumber) != 0)] | length == 0)))
+             | (if ($$r != null and (($$r["x-support"] // "native") != "none"))
+                 then ($$r.enum // ["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+                 else []
+                 end) as $$e
              | { key: ("naga/" + $$m.id),
                  value: ({
                    name: ($$m.display_name // $$m.id),
@@ -204,14 +224,10 @@ services:
                      tools: (($$op.parameters.tools["x-support"] // "none") != "none"),
                      input: ($$m.architecture.input_modalities // ["text"]),
                      output: ($$m.architecture.output_modalities // ["text"]),
-                     reasoning: (if ($$r != null and (($$r["x-support"] // "native") != "none"))
+                     reasoning: (if ($$e | length) > 0
                        then ({supported: true}
-                         + (if (($$r.enum // null) != null)
-                           then (([$$r.enum[] | select(. != "none")]) as $$eff
-                             | (if ([$$r.enum[] | select(. == "none")] | length) > 0 then {toggle: true} else {} end)
-                               + (if ($$eff | length) > 0 then {effort: $$eff} else {} end))
-                           else {toggle: true, effort: ["minimal", "low", "medium", "high", "xhigh", "max"]}
-                           end))
+                         + (if ([$$e[] | select(. == "none")] | length) > 0 then {toggle: true} else {} end)
+                         + (if ([$$e[] | select(. != "none")] | length) > 0 then {effort: [$$e[] | select(. != "none")]} else {} end))
                        else {supported: false} end)
                    }
                  } + (if (($$op.limits.context_window // null) != null)
@@ -241,6 +257,11 @@ services:
           exit 1
         fi
         NG_COUNT=$$(jq -r '[.providers["llmkeyproxy-naga"].models | keys[] | select(startswith("naga/"))] | length' /tmp/opencode.jsonc)
+        NG_EFFORTS=$$(jq -r '[.providers["llmkeyproxy-naga"].models | to_entries[] | select((.value.capabilities.reasoning.effort // []) | length > 0)] | length' /tmp/opencode.jsonc)
+        echo "models: $$NG_EFFORTS model(s) with reasoning effort levels"
+        if [ "$$NG_EFFORTS" -eq 0 ]; then
+          echo "models: warning - no reasoning effort levels in catalog (upstream metadata may have changed)" >&2
+        fi
         cp /tmp/opencode.jsonc /seed/opencode.jsonc
         cp /tmp/naga.json /seed/models.json
         if ! jq -e '[.providers["llmkeyproxy-naga"].models | to_entries[] | select(.value.capabilities.reasoning.supported == true)] | length > 0' /tmp/opencode.jsonc >/dev/null; then
