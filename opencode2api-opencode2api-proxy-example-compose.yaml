@@ -200,15 +200,17 @@ services:
         }
         mkdir -p /seed/proxy-firefox-us
         jq --argjson model_efforts '{
-            "beam-free": {"effort": ["low", "medium", "high", "xhigh", "max"]},
             "big-pickle": {},
             "deepseek-v4.1-flash-free": {"toggle": true, "effort": ["low", "high", "max"]},
-            "flint-40b-free": {"effort": ["low", "medium", "high", "xhigh", "max"]},
-            "glm-5.3-flash-free": {"effort": ["low", "high", "max"]},
+            "flint-v1.1-free": {},
+            "hy4-flash-free": {"toggle": true, "effort": ["high"]},
+            "iceman-free": {},
             "mimo-v2.6-flash-free": {},
+            "muse-ember-1.1-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]},
             "nemotron-3.5-lightning-free": {},
             "nemotron-3.5-super-vl-free": {"effort": ["none", "minimal", "low", "medium", "high", "xhigh"]},
-            "pulse-alpha-free": {"effort": ["low", "high", "max"]}
+            "seaglass-alpha-free": {"effort": ["minimal", "low", "medium", "high", "xhigh", "max"]},
+            "subq-savant-1.4-free": {"effort": ["low", "high", "max"]}
           }' '{
             "$$schema": "https://opencode.ai/config.json",
             providers: {
@@ -243,7 +245,7 @@ services:
         echo "opencode2api-proxy-firefox-us-models: wrote data/proxy-firefox-us/opencode.jsonc ($$(wc -c < /seed/proxy-firefox-us/opencode.jsonc) bytes, $$(jq -r '.data | length' /tmp/models.json) models)"
 
   opencode2api-proxy-firefox-us-reset:
-    image: docker:29.9.2-cli-alpine3.24
+    image: docker:29.10.1-cli-alpine3.24
     restart: "no"
     profiles:
       - reset
