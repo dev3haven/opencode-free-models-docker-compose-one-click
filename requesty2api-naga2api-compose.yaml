@@ -53,7 +53,7 @@ x-provider-env: &provider_env |-
 
 services:
   llmkeyproxy-init:
-    image: alpine:3.24
+    image: alpine:3.25
     restart: "no"
     volumes:
       - ./data:/out
@@ -140,7 +140,7 @@ services:
         max-file: "3"
 
   llmkeyproxy-models:
-    image: alpine:3.24
+    image: alpine:3.25
     restart: "no"
     depends_on:
       llmkeyproxy:
@@ -290,7 +290,7 @@ services:
         echo "models: re-run after changing keys or upstream models: docker compose run --rm llmkeyproxy-models"
 
   llmkeyproxy-reset:
-    image: docker:29.9.2-cli-alpine3.24
+    image: docker:29.10.1-cli-alpine3.25
     restart: "no"
     profiles:
       - reset
