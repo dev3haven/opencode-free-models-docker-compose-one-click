@@ -199,7 +199,13 @@ services:
                      input: (["text"] + (if (.supports_vision // false) then ["image"] else [] end)),
                      output: (if (.supports_image_generation // false) then ["image"] else ["text"] end),
                      reasoning: (if (.supports_reasoning // false)
-                       then {supported: true} + (if (.id | test("nemotron")) then {effort: ["low", "medium", "high"]} else {} end)
+                       then ({supported: true}
+                         + (if (.reasoning.supported_efforts // null) != null
+                           then (([.reasoning.supported_efforts[] | select(. != "none")]) as $$eff
+                             | (if ([.reasoning.supported_efforts[] | select(. == "none")] | length) > 0 then {toggle: true} else {} end)
+                               + (if ($$eff | length) > 0 then {effort: $$eff} else {} end))
+                           else (if (.id | test("nemotron")) then {effort: ["low", "medium", "high"]} else {} end)
+                           end))
                        else {supported: false} end)
                    }
                  } + (if ((.context_window // null) != null) or ((.max_output_tokens // null) != null)
