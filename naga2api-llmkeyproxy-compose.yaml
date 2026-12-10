@@ -37,10 +37,11 @@ name: llmkeyproxy-naga
 #     1. the model's own enum in the NagaAI /models catalog (when NagaAI
 #        publishes one for that model),
 #     2. the per-model effort list from models.dev (https://models.dev), the
-#        open model database OpenCode builds its variants from,
-#     3. only while models.dev is unreachable: the documented NagaAI scale
-#        (none, minimal, low, medium, high, xhigh, max) - NagaAI snaps any
-#        level to the nearest one the model supports.
+#        open model database OpenCode builds its variants from (its per-model
+#        "reasoning_options" field, plus reasoning objects where present),
+#     3. otherwise: the documented NagaAI scale (none, minimal, low, medium,
+#        high, xhigh, max) - NagaAI snaps any level to the nearest one the
+#        model supports.
 #   Re-run the command above any time to pick up new or removed models, e.g.
 #   from a host cron to keep it current:
 #     0 6 * * * cd /path/to/this/compose && docker compose run --rm providers-models
@@ -98,7 +99,7 @@ services:
         Claude Code: export ANTHROPIC_BASE_URL=http://localhost:38085 and ANTHROPIC_AUTH_TOKEN with the API key above
         opencode: put opencode.jsonc and llmkeyproxy-naga.key from data-naga/ next to your opencode config
         Reasoning: pick an effort variant in opencode as model#variant, e.g. naga/meta/muse-ember-1.1:free#high
-        Effort levels are resolved per model (NagaAI catalog enum, then models.dev); a model with no known levels offers no effort variants
+        Effort levels are resolved per model (NagaAI catalog enum, then models.dev reasoning_options); without those the documented NagaAI scale is offered and NagaAI snaps it to the nearest level the model supports
         EOF
         chmod 600 /out/llmkeyproxy.env /out/CREDENTIALS.txt
         chmod 644 /out/llmkeyproxy-naga.key
@@ -217,10 +218,13 @@ services:
         # Per-model reasoning effort levels. The NagaAI /models catalog lists the
         # reasoning_effort parameter but almost never its per-model enum, so the
         # levels are also looked up per model in models.dev (https://models.dev -
-        # the open model database OpenCode builds its variants from). Only while
-        # that source is unreachable do models without a catalog enum fall back
-        # to the documented NagaAI scale (none, minimal, low, medium, high,
-        # xhigh, max), which NagaAI snaps to the nearest level the model supports.
+        # the open model database OpenCode builds its variants from). models.dev
+        # publishes a boolean "reasoning" and an optional "reasoning_options"
+        # list per model (level-name strings or {effort}/{toggle} entries), and
+        # some entries carry v2-style reasoning objects instead; all of those
+        # shapes are read. Models with a level list nowhere fall back to the
+        # documented NagaAI scale (none, minimal, low, medium, high, xhigh,
+        # max), which NagaAI snaps to the nearest level the model supports.
         MD_OK=false
         rm -f /tmp/modelsdev.json
         if curl -fsS --retry 3 --retry-delay 2 --max-time 120 \
@@ -257,32 +261,52 @@ services:
                 | map(. as $$k | $$mdidx[$$k])
                 | map(select(. != null))
                 | first // null) as $$mde
+             # models.dev reasoning controls. The published api.json (v1) has a
+             # boolean "reasoning" plus an optional "reasoning_options" list per
+             # model (level-name strings or {effort}/{toggle} entries); the v2
+             # file shape and some entries carry an object with effort lists
+             # under "reasoning" or "capabilities.reasoning". All are read here.
              | (if $$mde == null then null
                 elif (($$mde.reasoning // null) | type) == "object" then $$mde.reasoning
+                elif (($$mde.capabilities.reasoning // null) | type) == "object" then $$mde.capabilities.reasoning
+                elif $$mde.reasoning == true then { supported: true }
                 else null end) as $$mdr
+             # effort level names from reasoning_options: plain strings or {effort} objects
+             | [ ($$mde.reasoning_options // [])[]?
+                 | (if type == "string" then .
+                    elif type == "object" and ((.effort // null) | type) == "string" then .effort
+                    else empty end) ] as $$mdopt
+             # a {toggle: true} entry in reasoning_options means reasoning can be switched off
+             | ([ ($$mde.reasoning_options // [])[]?
+                  | select(type == "object" and ((.toggle // false) == true)) ] | length > 0) as $$mdtoggle
              | (if $$mdr == null then []
                 else ($$mdr.effort // $$mdr.levels // []) as $$lv
                 | (if ($$lv | type) == "array" then [ $$lv[] | select(type == "string") ]
                    elif ($$lv | type) == "string" then [ $$lv ]
                    else [] end)
                 end) as $$mdl_raw
-             | ($$mdl_raw | map(. as $$l | select($$scale | index($$l)))) as $$mdl
+             | ($$mdl_raw + $$mdopt
+                | reduce .[] as $$l ( []
+                  ; if any(.[]; . == $$l) then . else . + [$$l] end )) as $$mdl_all
+             | ($$mdl_all | map(. as $$l | select($$scale | index($$l)))) as $$mdl
              | ($$r != null and (($$r["x-support"] // "native") != "none")) as $$reok
              | (if ($$reok and (($$r.enum // []) | type) == "array" and (($$r.enum // []) | length) > 0)
-                 then [ $$r.enum[] | select(type == "string") ]
+                 then { levels: [ $$r.enum[] | select(type == "string") ], known: true }
                  elif ($$reok and $$mdfetch == "true" and ($$mdl | length) > 0)
-                 then $$mdl
-                 else [] end) as $$levels
-             | (if ($$levels | length) > 0
-                 then ({ supported: true }
-                   + (if ([ $$levels[] | select(. == "none") ] | length) > 0 then { toggle: true } else {} end)
-                   + (if ([ $$levels[] | select(. != "none") ] | length) > 0
-                       then { effort: [ $$levels[] | select(. != "none") ] } else {} end))
-                 elif ($$reok and $$mdfetch == "true")
-                 then { supported: true }
+                 then { levels: $$mdl, known: true }
                  elif $$reok
-                 then { supported: true, toggle: true, effort: [ $$scale[] | select(. != "none") ] }
-                 else { supported: false } end) as $$rc
+                 then { levels: [ $$scale[] | select(. != "none") ], known: false }
+                 else { levels: [], known: false } end) as $$src
+             | (if ($$reok | not)
+                 then { supported: false }
+                 else ({ supported: true }
+                   + (if $$src.known and ([ $$src.levels[] | select(. == "none") ] | length) == 0
+                        and ($$mdtoggle | not)
+                       then {}
+                       else { toggle: true } end)
+                   + (if ([ $$src.levels[] | select(. != "none") ] | length) > 0
+                       then { effort: [ $$src.levels[] | select(. != "none") ] } else {} end))
+                 end) as $$rc
              | { key: ("naga/" + $$m.id),
                  value: ({
                    name: ($$m.display_name // $$m.id),
@@ -326,10 +350,6 @@ services:
         fi
         if [ "$$MD_OK" != "true" ]; then
           echo "models: warning - generated without models.dev: models without a catalog enum show the documented NagaAI scale" >&2
-        fi
-        NG_NOVAR=$$(jq -r '[.providers["llmkeyproxy-naga"].models | to_entries[] | select(.value.capabilities.reasoning.supported == true and ((.value.capabilities.reasoning.effort // []) | length == 0) and (.value.capabilities.reasoning.toggle != true))] | length' /tmp/opencode.jsonc)
-        if [ "$$NG_NOVAR" -gt 0 ] && [ "$$MD_OK" == "true" ]; then
-          echo "models: $$NG_NOVAR reasoning model(s) with no known effort levels - they get no variants (levels unknown to the NagaAI catalog and models.dev)"
         fi
         cp /tmp/opencode.jsonc /seed/opencode.jsonc
         cp /tmp/naga.json /seed/models.json
