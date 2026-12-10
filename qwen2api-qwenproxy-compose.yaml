@@ -7,7 +7,7 @@ x-qwen-accounts: &qwen_accounts |-
 
 services:
   qwenproxy-init:
-    image: alpine:3.24
+    image: alpine:3.25
     restart: "no"
     volumes:
       - ./data:/out
@@ -41,7 +41,7 @@ services:
         echo "init: key ready (data/qwenproxy.env, data/CREDENTIALS.txt)"
 
   qwenproxy:
-    image: ghcr.io/dev3haven/qwenproxy:v1.7.0
+    image: ghcr.io/dev3haven/qwenproxy:v1.8.3
     restart: always
     depends_on:
       qwenproxy-init:
@@ -85,7 +85,7 @@ services:
         max-file: "3"
 
   qwenproxy-models:
-    image: alpine:3.24
+    image: alpine:3.25
     restart: "no"
     depends_on:
       qwenproxy:
@@ -180,7 +180,7 @@ services:
         echo "models: re-run after changing accounts or upstream models: docker compose run --rm qwenproxy-models"
 
   qwenproxy-reset:
-    image: docker:29.9.2-cli-alpine3.24
+    image: docker:29.10.1-cli-alpine3.25
     restart: "no"
     profiles:
       - reset
